@@ -1,18 +1,16 @@
 ###############################################################################
 # Project: SumHEM
-# Task: simulation | simulate SNP effects and phenotype
+# Task: simulation | simulate SNP effects and phenotype & GWAS
 ###############################################################################
 
 args <- commandArgs(trailingOnly = TRUE)
 h2 <- gsub(x = args[grep(x = args, pattern = "h2=")], pattern = "h2=", replacement = "")
 pi <- gsub(x = args[grep(x = args, pattern = "pi=")], pattern = "pi=", replacement = "")
-Mcausal <- gsub(x = args[grep(x = args, pattern = "Mcausal=")], pattern = "Mcausal=", replacement = "")
-ws <- gsub(x = args[grep(x = args, pattern = "ws=")], pattern = "ws=", replacement = "")
 simID <- gsub(x = args[grep(x = args, pattern = "simID=")], pattern = "simID=", replacement = "")
+SNP_model <- gsub(x = args[grep(x = args, pattern = "SNP_model=")], pattern = "SNP_model=", replacement = "")
 workpath <- gsub(x = args[grep(x = args, pattern = "workpath=")], pattern = "workpath=", replacement = "")
 
 ##### dependencies
-require(doParallel)
 require(dplyr)
 require(Matrix)
 ind_train = readRDS(paste0("/opt/working/projects/prj_035_LDpredRR/UKBB/simulation/ind_train.rds"))
@@ -24,32 +22,35 @@ M = sum(nSNP)
 
 ##### parameters
 h2 <- as.numeric(h2)
-if (length(pi)!=0) {
-  pi <- as.numeric(pi)
-  Mcausal <- round(M*pi)
-} else if (length(Mcausal)!=0) {
-  Mcausal <- as.numeric(Mcausal)
-  pi <- Mcausal/M
-}
-ws <- as.numeric(ws)
+pi <- as.numeric(pi)
 simID <- as.numeric(simID)
+if (length(SNP_model)==0) SNP_model <- "GCTA"
 
 ##### create direction
-{
-  if (!fs::dir_exists(workpath)) fs::dir_create(workpath)
-  if (!fs::dir_exists(paste0(workpath,"/res_true"))) fs::dir_create(paste0(workpath,"/res_true"))
-  if (!fs::dir_exists(paste0(workpath,"/res_gwas"))) fs::dir_create(paste0(workpath,"/res_gwas"))
-  if (!fs::dir_exists(paste0(workpath,"/res_h2"))) fs::dir_create(paste0(workpath,"/res_h2"))
-}
+if (!fs::dir_exists(workpath)) fs::dir_create(workpath)
 
 ##### simulation
 st_ID = Sys.time()
 {
-  cat(paste0("========== simulation h2=",h2," pi=",round(pi,4)," Mcausal=",Mcausal," simID=",simID," ==========","\n"))
-  # true SNP effects
-  b_true <- numeric(M)
-  ind_causal <- sort(sample(1:M, size = Mcausal))
-  b_true[ind_causal] <- rnorm(n = Mcausal, mean = 0, sd = sqrt(h2/Mcausal))
+  cat(paste0("========== simulate effects and phenotype | h2=",h2," pi=",pi," simID=",simID," ==========","\n"))
+  if (SNP_model=="LDAK") {
+    ## true SNP effects (LDAK)
+    df_map <- readRDS(paste0("/opt/working/projects/prj_035_LDpredRR/UKBB/simulation/R_dsCM/map.rds"))
+    alpha <- -0.25
+    maf <- df_map$maf
+    ld <- df_map$ld
+    var_beta <- (maf*(1-maf))^alpha/ld
+    b_true <- numeric(M)
+    Mcausal <- round(M*pi)
+    ind_causal <- sort(sample(1:M, size = Mcausal))
+    b_true[ind_causal] <- rnorm(n = Mcausal, mean = 0, sd = sqrt(h2*var_beta[ind_causal]/sum(var_beta[ind_causal])))
+  } else {
+    ## true SNP effects (GCTA)
+    b_true <- numeric(M)
+    Mcausal <- M*pi
+    ind_causal <- sort(sample(1:M, size = Mcausal))
+    b_true[ind_causal] <- rnorm(n = Mcausal, mean = 0, sd = sqrt(h2/Mcausal))
+  }
   df_beta <- readRDS(paste0("/opt/working/projects/prj_035_LDpredRR/UKBB/simulation/G_map/df_map.rds")) %>%
     mutate(b_true = b_true)
   # genetic components
@@ -77,6 +78,7 @@ st_ID = Sys.time()
   y_env <- rnorm(n = length(y_gen), mean = 0, sd = sqrt(1-h2))
   y_sim <- y_gen + y_env
   # save
+  if (!fs::dir_exists(paste0(workpath,"/res_true"))) fs::dir_create(paste0(workpath,"/res_true"))
   saveRDS(ind_causal, file = paste0(workpath,"/res_true/ind_causal_simID",simID,".rds"))
   saveRDS(b_true, file = paste0(workpath,"/res_true/b_true_simID",simID,".rds"))
   saveRDS(y_sim, file = paste0(workpath,"/res_true/y_sim_simID",simID,".rds"))
@@ -91,7 +93,7 @@ cat(paste0("Simulation is done !!! Time ",difftime(ed_ID,st_ID,units="mins")," m
 ##### GWAS
 st_ID = Sys.time()
 {
-  cat(paste0("========== GWAS h2=",h2," pi=",round(pi,4)," Mcausal=",Mcausal," simID=",simID," ==========","\n"))
+  cat(paste0("========== GWAS | h2=",h2," pi=",pi," simID=",simID," ==========","\n"))
   # load the data
   y_sim <- readRDS(paste0(workpath,"/res_true/y_sim_simID",simID,".rds"))
   # gwas
@@ -116,6 +118,7 @@ st_ID = Sys.time()
     cat(paste0("Done !!! Time ",difftime(ed_chr,st_chr,units="mins")," min \n"))
   }
   # save
+  if (!fs::dir_exists(paste0(workpath,"/res_gwas"))) fs::dir_create(paste0(workpath,"/res_gwas"))
   saveRDS(list(b_gwas = b_gwas_train, b_gwas_se = b_gwas_se_train), 
           file = paste0(workpath,"/res_gwas/ls_gwas_train_simID",simID,".rds"))
   saveRDS(list(b_gwas = b_gwas_test, b_gwas_se = b_gwas_se_test), 
@@ -125,54 +128,6 @@ st_ID = Sys.time()
 }
 ed_ID = Sys.time()
 cat(paste0("GWAS is done !!! Time ",difftime(ed_ID,st_ID,units="mins")," min \n"))
-
-##### LDSC heritability
-st_ID = Sys.time()
-{
-  cat(paste0("========== heritability h2=",h2," pi=",round(pi,4)," Mcausal=",Mcausal," simID=",simID," ==========","\n"))
-  # load the data
-  LDscore <- readRDS(paste0("/opt/working/projects/prj_035_LDpredRR/UKBB/simulation/R_dsCM/df_LD.rds"))$LDscore
-  res_gwas <- readRDS(paste0(workpath,"/res_gwas/ls_gwas_train_simID",simID,".rds"))
-  df_map <- readRDS(paste0("/opt/working/projects/prj_035_LDpredRR/UKBB/simulation/G_map/df_map.rds"))
-  # LDSC h2
-  {
-    df_gwas <- df_map %>%
-      mutate(beta = res_gwas$b_gwas, beta_se = res_gwas$b_gwas_se, n_eff = N_train)
-    res_ldsc <- with(df_gwas, bigsnpr::snp_ldsc(LDscore, length(LDscore), chi2 = (beta/beta_se)^2, sample_size = n_eff, blocks = NULL))
-  }
-  df_h2 <- data.frame(simID = simID, N = N_train, M = M, Mcausal = Mcausal, pi = pi, h2 = h2, h2_ldsc = res_ldsc[["h2"]])
-  # save
-  saveRDS(df_h2, file = paste0(workpath,"/res_h2/df_h2_simID",simID,".rds"))
-  
-  rm(LDscore,res_gwas,df_map,df_gwas,res_ldsc,df_h2)
-}
-ed_ID = Sys.time()
-cat(paste0("Heritability computation is done !!! Time ",difftime(ed_ID,st_ID,units="mins")," min \n"))
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
